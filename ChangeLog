@@ -2,6 +2,31 @@
 This file describes what tags were created on master and why
 ================================================================================
 
+Originator: TomasTorsvik
+Date: December 21, 2026
+Version:
+One-line summary: Write CISM restart at end of run (stop alarm)
+
+Purpose of changes:
+	The NUOPC driver (drivers/cpl/nuopc/glc_comp_nuopc.F90) created
+	alarm_stop but never used it, so CISM only wrote restart files when
+	alarm_restart rang. A run whose STOP_N was not a multiple of REST_N
+	(e.g. STOP_N=9, REST_N=2) therefore had no CISM restart at the stop
+	date. CISM now reads the write_restart_at_endofrun attribute
+	(CLOCK_attributes, as in CTSM, CDEPS, CAM and CMEPS) and writes a
+	restart when alarm_stop rings. The default is true if the attribute
+	is not set; rest_option none/never sets it to false in CMEPS.
+	No namelist changes.
+
+	Note: a restart written at the stop date can abort in
+	glc_io_write_restart if the date is invalid for the mass balance
+	time step (e.g. GLC_AVG_PERIOD shorter than the mass balance step and
+	a stop mid-year). Use GLC_AVG_PERIOD=yearly in that case.
+
+Changes answers relative to previous tag: No (extra restart files only)
+
+Summary of testing: Not yet tested.
+
 Originator: katetc
 Date: December 16, 2025
 Version: cismwrap_2_2_013

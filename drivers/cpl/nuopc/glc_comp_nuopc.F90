@@ -67,6 +67,8 @@ module glc_comp_nuopc
   integer                    :: nthrds  ! Number of openMP threads per mpi task
   character(len=*),parameter :: modName =  "(glc_comp_nuopc)"
 
+  logical            :: write_restart_at_endofrun = .true.  ! write restart at end of run (default true)
+
   ! Hybrid (prognostic + noevolve) configuration read from cism_hybrid_nml
   integer, parameter :: max_icesheets_cap  = 10
   integer            :: num_noevolve = 0
@@ -286,7 +288,8 @@ contains
     integer                 :: i,j,ns
     integer                 :: npts,nx,ny
     integer, allocatable    :: gindex(:)
-    integer                 :: cism_idx                 ! running CISM instance index within the mesh loop
+    integer                 :: cism_idx              ! running CISM instance index within the mesh loop
+    logical                 :: isPresent, isSet      ! output from NUOPC_CompAttributeGet
     character(*), parameter :: F00 = "('(InitializeRealize) ',8a)"
     character(*), parameter :: F01 = "('(InitializeRealize) ',a,8i8)"
     character(*), parameter :: F91 = "('(InitializeRealize) ',73('-'))"
@@ -318,6 +321,14 @@ contains
     call NUOPC_CompAttributeGet(gcomp, name='start_type', value=cvalue, rc=rc)
     if (ChkErr(rc,__LINE__,u_FILE_u)) return
     read(cvalue,*) starttype
+
+    ! Determine if a restart should be written at the end of the run (default is .true.)
+    call NUOPC_CompAttributeGet(gcomp, name="write_restart_at_endofrun", value=cvalue, &
+         isPresent=isPresent, isSet=isSet, rc=rc)
+    if (ChkErr(rc,__LINE__,u_FILE_u)) return
+    if (isPresent .and. isSet) then
+       write_restart_at_endofrun = (trim(cvalue) .eq. '.true.')
+    end if
 
     ! Determine openmp threading
     call ESMF_GridCompGet(gcomp, vm=vm, localPet=localPet, rc=rc)
@@ -570,6 +581,8 @@ contains
     type(ESMF_Time)        :: NextTime
     type(ESMF_Alarm)       :: alarm
     type(ESMF_Time)        :: currtime
+    logical                :: nlend        ! .true. ==> last time-step
+    logical                :: rstwr        ! .true. ==> write restart
     integer                :: glcYMD       ! glc model date
     integer                :: glcTOD       ! glc model sec
     integer                :: cesmYMD      ! cesm model date
@@ -693,10 +706,35 @@ contains
     call export_fields(icesheet_modes, prognostic_index, NStateExp, rc)
     if (ChkErr(rc,__LINE__,u_FILE_u)) return
 
-    ! If time to write restart, do so
-    call ESMF_ClockGetAlarm(clock, alarmname='alarm_restart', alarm=alarm, rc=rc)
+    ! Determine if time to stop
+    call ESMF_ClockGetAlarm(clock, alarmname='alarm_stop', alarm=alarm, rc=rc)
     if (ChkErr(rc,__LINE__,u_FILE_u)) return
     if (ESMF_AlarmIsRinging(alarm, rc=rc)) then
+       if (ChkErr(rc,__LINE__,u_FILE_u)) return
+       nlend = .true.
+       call ESMF_AlarmRingerOff( alarm, rc=rc )
+       if (ChkErr(rc,__LINE__,u_FILE_u)) return
+    else
+       nlend = .false.
+    end if
+
+    ! Determine if time to write restart (at end of run, or when the restart alarm rings)
+    rstwr = .false.
+    if (nlend .and. write_restart_at_endofrun) then
+       rstwr = .true.
+    else
+       call ESMF_ClockGetAlarm(clock, alarmname='alarm_restart', alarm=alarm, rc=rc)
+       if (ChkErr(rc,__LINE__,u_FILE_u)) return
+       if (ESMF_AlarmIsRinging(alarm, rc=rc)) then
+          if (ChkErr(rc,__LINE__,u_FILE_u)) return
+          rstwr = .true.
+          call ESMF_AlarmRingerOff( alarm, rc=rc )
+          if (ChkErr(rc,__LINE__,u_FILE_u)) return
+       endif
+    end if
+
+    ! If time to write restart, do so
+    if (rstwr) then
        do ns = 1, num_icesheets_from_mediator
           if (trim(icesheet_modes(ns)) == 'prognostic') then
              call glc_io_write_restart(ice_sheet%instances(prognostic_index(ns)), icesheet_names(prognostic_index(ns)), clock)
@@ -705,9 +743,7 @@ contains
              if (ChkErr(rc,__LINE__,u_FILE_u)) return
           end if
        end do
-       call ESMF_AlarmRingerOff( alarm, rc=rc )
-       if (ChkErr(rc,__LINE__,u_FILE_u)) return
-    endif
+    end if
 
   end subroutine ModelAdvance
 
